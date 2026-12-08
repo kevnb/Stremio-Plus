@@ -86,6 +86,13 @@ private:
 	void log_speed(int64_t bytes);
 	bool parallel_wanted_ = false, parallel_ = false;
 	int window_ = 32;           // chunks held ahead of the reader
+	// The window's memory, set aside once for the stream (as EVO Player's and Jelly5's
+	// parallel reader do): slot i at i x 4 MB. Null: per-chunk buffers in Chunk::data.
+	uint8_t* win_mem_ = nullptr;
+	size_t win_bytes_ = 0;
+	int64_t win_off_ = -1;      // its direct-memory offset on the console, -1 none
+	bool alloc_window();
+	void free_window();
 	FILE* cache_ = nullptr;     // the read-ahead on storage (slot i at i x 4 MB)
 	std::string cache_path_;
 	double speed_at_ = 0;

@@ -1,0 +1,53 @@
+name: Build PS5
+
+# Builds the native PS5 app (dist/PPSA74126.ffpfsc) on GitHub's Ubuntu 24.04
+# runners, following BUILDING.md, and attaches it to the run as an artifact.
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+jobs:
+  ps5:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      BUILD_JOBS: 4
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the build packages (BUILDING.md, Prerequisites)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang-18 lld-18 llvm-18 libclang-rt-18-dev ccache \
+            cmake ninja-build meson pkg-config git curl wget zip unzip python3-venv \
+            autoconf automake libtool gettext autopoint bison flex patch xz-utils \
+            libsdl2-dev libfreetype-dev libcurl4-openssl-dev libssl-dev zlib1g-dev \
+            libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev \
+            libwebp-dev libfribidi-dev libegl-dev libgl-dev libgl1-mesa-dri ffmpeg
+
+      - name: Restore the built dependencies
+        uses: actions/cache@v4
+        with:
+          path: .deps
+          key: deps-${{ runner.os }}-${{ hashFiles('tools/*.sh', 'tools/*.py', 'vendor/**', 'cmake/**') }}
+
+      - name: Build the dependencies
+        run: |
+          mkdir -p .deps/vlc/dl
+          cp -n source-archives/nasm-2.16.03.tar.xz source-archives/freetype-2.13.3.tar.xz .deps/vlc/dl/ || true
+          ./build.sh deps
+
+      - name: Build the app
+        run: ./build.sh ps5
+
+      - name: Upload the app
+        uses: actions/upload-artifact@v4
+        with:
+          name: Stremio-Plus-PPSA74126
+          path: |
+            dist/PPSA74126.ffpfsc
+            dist/PPSA74126.zip
+            build/native/pie.elf
+          if-no-files-found: error

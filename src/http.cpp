@@ -1,6 +1,7 @@
 #include "http.h"
 
 #include <curl/curl.h>
+#include <sys/socket.h>
 #include <algorithm>
 #include <limits>
 
@@ -30,6 +31,12 @@ extern "C" int console_curl_nonblocking(int socket);  // native/console_curl.c
 
 static int on_socket(void*, curl_socket_t s, curlsocktype) {
 	console_curl_nonblocking(s);  // without it a finished request can hang
+	// A 1 MB receive window, set before the connection is made so the window scale
+	// is negotiated for it. The console's default (about 128 KB) caps one connection
+	// at 128 KB per round trip: 8 Mbit/s over a 130 ms path, which Jelly5 measured
+	// and fixed the same way (FFmpeg's recv_buffer_size there). Refused: the default.
+	const int rcv = 1 << 20;
+	setsockopt(s, SOL_SOCKET, SO_RCVBUF, &rcv, sizeof(rcv));
 	return CURL_SOCKOPT_OK;
 }
 #endif

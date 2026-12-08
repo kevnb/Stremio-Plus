@@ -13,9 +13,21 @@ extern "C" {
 #include <cstring>
 #include <cstdlib>
 #include <functional>
+#include <new>
 
 #include "http.h"
 #include "util.h"
+
+#ifdef PLATFORM_PS5_NATIVE
+extern "C" {
+int64_t sceKernelGetDirectMemorySize(void);
+int sceKernelAvailableDirectMemorySize(int64_t, int64_t, size_t, int64_t*, size_t*);
+int sceKernelAllocateDirectMemory(int64_t, int64_t, size_t, size_t, int, int64_t*);
+int sceKernelMapDirectMemory(void**, size_t, int, int, int64_t, size_t);
+int sceKernelMunmap(void*, size_t);
+int sceKernelReleaseDirectMemory(int64_t, size_t);
+}
+#endif
 
 namespace {
 
@@ -32,6 +44,20 @@ const int64_t kParallelMin = 96ll << 20;
 const int64_t kChunk = 4ll << 20;
 const int kWindowRam = 32;
 const int kWindowDisk = 1536;
+// The read-ahead stays in memory (128 MB, as Nuvio PS5 and EVO Player keep it).
+// The storage copy was written and read back with m_ held: every 4 MB write and
+// fflush, and every read the player made, held up all six connections and the
+// reader on the console's slow storage. Sp9nky's port, this file's source, measured
+// about 0.5 MB/s reading it back (a 20 Mbit/s film starved with hundreds of MB
+// downloaded) and switched it off; the code stays for a day it is reworked.
+const bool kDiskCache = false;
+// The memory read-ahead, as in EVO Player and Jelly5: one block for the whole
+// stream, filled in place by the connections, never a buffer per chunk. Per-chunk
+// 4 MB buffers came and went in the pool the 4K decoder's pictures share. As much
+// as the console spares, up to 384 MB (about 45 s of an 80 GB remux), keeping 1.5 GB
+// free for VLC's picture pool; never less than EVO's 128 MB.
+const int kWindowMax = 96;
+const int64_t kKeepFree = 1536ll << 20;
 const int kWorkers = 6;
 // A streaming server may still be fetching that part of the torrent: be patient.
 const int kChunkAttempts = 20;
@@ -102,6 +128,7 @@ NetStream::~NetStream() {
 	if (thread_.joinable()) thread_.join();
 	for (auto& w : workers_)
 		if (w.joinable()) w.join();
+	free_window();
 	if (cache_) {
 		fclose(cache_);
 		remove(cache_path_.c_str());
@@ -158,6 +185,64 @@ bool NetStream::start() {
 // ---------------------------------------------------------------------------
 // Parallel mode
 
+bool NetStream::alloc_window() {
+#ifdef PLATFORM_PS5_NATIVE
+	const int64_t total = sceKernelGetDirectMemorySize();
+	int64_t avail_start = 0;
+	size_t avail = 0;
+	if (total <= 0 || sceKernelAvailableDirectMemorySize(0, total, 0x4000, &avail_start, &avail) != 0) avail = 0;
+	int64_t spare = int64_t(avail) - kKeepFree;
+	int chunks = int(std::min<int64_t>(kWindowMax, std::max<int64_t>(0, spare) / kChunk));
+	if (chunks < kWindowRam) chunks = kWindowRam;
+	static const int types[] = {12, 0};
+	static const int protections[] = {0x33, 0x03};
+	for (;; chunks = std::max(kWindowRam, chunks - 16)) {   // smaller until EVO's 128 MB
+		const size_t bytes = size_t(chunks) * size_t(kChunk);
+		for (int type : types) {
+			int64_t off = -1;
+			if (sceKernelAllocateDirectMemory(0, total, bytes, 0x200000, type, &off) != 0) continue;
+			for (int prot : protections) {
+				void* va = nullptr;
+				if (sceKernelMapDirectMemory(&va, bytes, prot, 0, off, 0x200000) == 0 && va) {
+					win_mem_ = static_cast<uint8_t*>(va);
+					win_bytes_ = bytes;
+					win_off_ = off;
+					window_ = chunks;
+					dlog("net: read-ahead window %d MB in direct memory (%lld MB was free)", int(bytes >> 20),
+					     (long long)(avail >> 20));
+					return true;
+				}
+			}
+			sceKernelReleaseDirectMemory(off, bytes);
+		}
+		if (chunks == kWindowRam) break;
+	}
+	dlog("net: no direct memory for the read-ahead window (%lld MB free); per-chunk buffers",
+	     (long long)(avail >> 20));
+	return false;
+#else
+	const size_t bytes = size_t(kWindowRam) * size_t(kChunk);
+	win_mem_ = static_cast<uint8_t*>(std::malloc(bytes));
+	if (!win_mem_) return false;
+	win_bytes_ = bytes;
+	window_ = kWindowRam;
+	return true;
+#endif
+}
+
+void NetStream::free_window() {  // no worker running
+	if (!win_mem_) return;
+#ifdef PLATFORM_PS5_NATIVE
+	sceKernelMunmap(win_mem_, win_bytes_);
+	if (win_off_ >= 0) sceKernelReleaseDirectMemory(win_off_, win_bytes_);
+#else
+	std::free(win_mem_);
+#endif
+	win_mem_ = nullptr;
+	win_bytes_ = 0;
+	win_off_ = -1;
+}
+
 void NetStream::start_parallel() {  // m_ held
 	// Stop the single download (it has served its purpose: the size, the
 	// final URL and that ranges work) and drop what it brought.
@@ -169,7 +254,8 @@ void NetStream::start_parallel() {  // m_ held
 	eof_ = false;
 	parallel_ = true;
 	window_ = kWindowRam;
-	if (!g_cache_dir.empty()) {
+	if (!kDiskCache) alloc_window();  // sets window_ to what it got
+	if (kDiskCache && !g_cache_dir.empty()) {
 		cache_path_ = g_cache_dir + "/stream-cache-" + std::to_string(g_cache_serial++ % 16) + ".bin";
 		cache_ = fopen(cache_path_.c_str(), "w+b");
 		if (cache_) window_ = kWindowDisk;
@@ -182,7 +268,8 @@ void NetStream::start_parallel() {  // m_ held
 	if (final_url_.empty()) final_url_ = url_;
 	for (int i = 0; i < kWorkers; i++) workers_.emplace_back([this] { worker(); });
 	dlog("net: %lld MB file, downloading with %d connections, up to %d MB ahead %s", (long long)(size_ >> 20),
-	     kWorkers, int(window_ * (kChunk >> 20)), cache_ ? "on storage" : "in memory");
+	     kWorkers, int(window_ * (kChunk >> 20)),
+	     cache_ ? "on storage" : win_mem_ ? "in its own memory block" : "in per-chunk memory");
 }
 
 // Storage failed (full, or refused): carry on with the read-ahead in memory.
@@ -198,15 +285,26 @@ void NetStream::drop_disk_cache(const char* why) {  // m_ held
 
 namespace {
 struct ChunkFetch {
-	std::vector<uint8_t>* data;
+	std::vector<uint8_t>* data;  // per-chunk buffer, when there is no window block
+	uint8_t* dst;                // or the slot's place in the window block
+	size_t got;
 	size_t expect;
 	std::function<bool()> keep_going;
 };
 size_t chunk_data(char* p, size_t size, size_t n, void* ud) {
 	auto* f = static_cast<ChunkFetch*>(ud);
 	size_t len = size * n;
-	if (f->data->size() + len > f->expect) return 0;  // more than asked for: not a range answer
-	f->data->insert(f->data->end(), p, p + len);
+	if (f->got + len > f->expect) return 0;  // more than asked for: not a range answer
+	if (f->dst) {
+		std::memcpy(f->dst + f->got, p, len);  // the slot is this worker's while it is downloading
+	} else {
+		try {
+			f->data->insert(f->data->end(), p, p + len);
+		} catch (const std::bad_alloc&) {
+			return 0;  // out of memory: this try fails, the chunk is fetched again
+		}
+	}
+	f->got += len;
 	return len;
 }
 int chunk_progress(void* ud, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
@@ -248,8 +346,14 @@ void NetStream::worker() {
 		lock.unlock();
 
 		std::vector<uint8_t> data;
-		data.reserve(size_t(to - from + 1));
-		ChunkFetch f{&data, size_t(to - from + 1), [this, pick, my_window] {
+		uint8_t* const dst = win_mem_ ? win_mem_ + si * size_t(kChunk) : nullptr;
+		if (!dst) {
+			try {
+				data.reserve(size_t(to - from + 1));
+			} catch (const std::bad_alloc&) {
+			}
+		}
+		ChunkFetch f{&data, dst, 0, size_t(to - from + 1), [this, pick, my_window] {
 			            std::lock_guard<std::mutex> l(m_);
 			            // Give up when closed, or when a seek left this chunk behind.
 			            return !stopped() && window_ == my_window && pick >= window_base_ &&
@@ -288,8 +392,10 @@ void NetStream::worker() {
 		lock.lock();
 		if (window_ != my_window || chunks_[si].index != pick) continue;  // not ours any more
 		Chunk& slot = chunks_[si];
-		if (rc == CURLE_OK && status == 206 && data.size() == size_t(to - from + 1)) {
-			if (cache_) {  // to storage, in this slot's place in the file
+		if (rc == CURLE_OK && status == 206 && f.got == size_t(to - from + 1)) {
+			if (dst) {  // already in its place in the window block
+				slot.len = int64_t(f.got);
+			} else if (cache_) {  // to storage, in this slot's place in the file
 				if (fseeko(cache_, off_t(si) * kChunk, SEEK_SET) != 0 ||
 				    fwrite(data.data(), 1, data.size(), cache_) != data.size() || fflush(cache_) != 0) {
 					drop_disk_cache("write failed");
@@ -343,6 +449,8 @@ int NetStream::read_parallel(std::unique_lock<std::mutex>& lock, uint8_t* buf, i
 					drop_disk_cache("read failed");
 					continue;  // fetched again, into memory
 				}
+			} else if (win_mem_) {
+				memcpy(buf, win_mem_ + si * size_t(kChunk) + off, k);
 			} else {
 				memcpy(buf, s.data.data() + off, k);
 			}
