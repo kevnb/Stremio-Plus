@@ -40,6 +40,13 @@ jobs:
         run: |
           mkdir -p .deps/vlc/dl
           cp -n source-archives/nasm-2.16.03.tar.xz source-archives/freetype-2.13.3.tar.xz .deps/vlc/dl/ || true
+          # ftp.gnu.org often times out from the runners: GNU's mirror network first. build-deps.sh
+          # still checks each archive against vendor/vlc-ps5/sources.sha256.
+          for f in gmp/gmp-6.3.0.tar.xz nettle/nettle-3.10.2.tar.gz libiconv/libiconv-1.18.tar.gz; do
+            [ -f ".deps/vlc/dl/${f#*/}" ] ||
+              curl -fsSL --retry 3 --connect-timeout 20 -o ".deps/vlc/dl/${f#*/}" "https://ftpmirror.gnu.org/gnu/$f" ||
+              rm -f ".deps/vlc/dl/${f#*/}"
+          done
           ./build.sh deps
 
       - name: Build the app
