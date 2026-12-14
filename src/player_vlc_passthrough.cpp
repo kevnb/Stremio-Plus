@@ -64,6 +64,7 @@ struct aout_sys_t {
     bool failed = false, muted = false, configured = false, submitted = false;
     bool shutdown_failed = false;
     bool dtshd_core_logged = false; // the DTS-HD core-only fallback was logged for this stream
+    unsigned dtshd_bursts = 0;      // DTS-HD bursts sent (the first few are logged)
     float gain = 1.f;
     int64_t next_pts = VLC_TICK_INVALID;
     int64_t paused_at = VLC_TICK_INVALID;
@@ -233,6 +234,7 @@ int start(audio_output_t* output, audio_sample_format_t* format) {
             return VLC_EGENERIC;
         }
         state.codec = codec; state.carrier = pt::carrier_for(codec); state.packer.set_codec(codec);
+        state.dtshd_bursts = 0; state.dtshd_core_logged = false;
         state.failed = false; state.first_native_error = 0; state.next_pts = VLC_TICK_INVALID;
         state.paused_at = VLC_TICK_INVALID;
         state.startup_pts_fraction = 0;
@@ -270,7 +272,9 @@ int start(audio_output_t* output, audio_sample_format_t* format) {
             return VLC_EGENERIC;
         }
         notify(state, true, active_status(codec));
-        msg_Info(output, "PS5 HDMI passthrough active: %s", pt::codec_name(codec));
+        // A warning, so it reaches log.txt (the app logs VLC warnings and errors only).
+        msg_Warn(output, "PS5 HDMI passthrough active: %s (Ex/Sys mode %d, %d Hz port, %d-frame grains)",
+                 pt::codec_name(codec), state.carrier.mode, state.carrier.sample_rate, state.carrier.grain_frames);
         return VLC_SUCCESS;
     }
     // The same output can be retried by VLC after a passthrough decoder is
@@ -319,6 +323,17 @@ bool output_bursts(audio_output_t* output, bool drain) {
                      state.burst.size(), state.carrier.frame_bytes);
             return false;
         }
+        if (state.codec == pt::Codec::dtshd && state.dtshd_bursts < 3) {
+            // The first bursts, for a report: what the block held and what went out.
+            const uint8_t* b = state.burst.data();
+            msg_Warn(output, "PS5 DTS-HD burst %u: block %zu bytes, Pc 0x%04x, Pd %u, burst %zu bytes, "
+                             "frame starts %02x%02x%02x%02x, core-only frames %lu",
+                     state.dtshd_bursts, state.pending.size(), unsigned(b[4] | b[5] << 8), unsigned(b[6] | b[7] << 8),
+                     state.burst.size(), state.pending.size() > 3 ? state.pending[0] : 0,
+                     state.pending.size() > 3 ? state.pending[1] : 0, state.pending.size() > 3 ? state.pending[2] : 0,
+                     state.pending.size() > 3 ? state.pending[3] : 0, state.packer.dtshd_core_frames);
+        }
+        if (state.codec == pt::Codec::dtshd) ++state.dtshd_bursts;
         if (state.next_pts > VLC_TICK_INVALID) {
             const int64_t delay = state.next_pts - mdate();
             if (delay > 2000000) {
