@@ -249,16 +249,33 @@ int start(audio_output_t* output, audio_sample_format_t* format) {
         // output instances; the HDMI mode belongs to the whole process.
         if (last_hdmi_reset != std::chrono::steady_clock::time_point{})
             std::this_thread::sleep_until(last_hdmi_reset + std::chrono::milliseconds(1000));
-        state.handle = state.carrier.sys ? sceAudioOutSysOpen(0xff, state.carrier.mode)
+        // DTS-HD: HDMI switches first, then the port opens, with target 255: the order and
+        // arguments Jelly5 uses (SlopFin's findings). Jelly5's DTS:X is heard on a Samsung
+        // HW-Q990F that way; with the port opened first and target 1, this app's DTS:X was
+        // shown on the soundbar but silent (2026-12-14).
+        const bool switch_first = state.codec == pt::Codec::dtshd;
+        int switched = 0;
+        if (switch_first) {
+            switched = sceAudioOutExConfigureOutput(0, 0, state.carrier.mode, 255, 0);
+            msg_Warn(output, "PS5 HDMI: DTS-HD configure first (target 255): 0x%08x", unsigned(switched));
+        }
+        state.handle = switched < 0 ? switched
+                     : state.carrier.sys ? sceAudioOutSysOpen(0xff, state.carrier.mode)
                                          : sceAudioOutExOpen(0xff, state.carrier.mode);
         if (state.handle < 1) {
             native_error(output, "open", state.handle);
+            if (switch_first && switched >= 0) {
+                // HDMI switched but the port did not open: back to normal output.
+                sceAudioOutExConfigureOutput(0, 0, 0xff, 0xff, 0);
+                last_hdmi_reset = std::chrono::steady_clock::now();
+            }
             hdmi_owner = nullptr;
             pcm_available.store(true, std::memory_order_release);
             notify(state, false, "pcm_port_unavailable"); return VLC_EGENERIC;
         }
         // The system port's configure call takes the HDMI output type first.
-        const int result = state.carrier.sys ? sceAudioOutSysConfigureOutput(1, 0, state.carrier.mode, 1, 0)
+        const int result = switch_first ? switched
+                         : state.carrier.sys ? sceAudioOutSysConfigureOutput(1, 0, state.carrier.mode, 1, 0)
                                              : sceAudioOutExConfigureOutput(0, 0, state.carrier.mode, 1, 0);
         if (result < 0) {
             native_error(output, "configuration", result);
