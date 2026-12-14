@@ -42,6 +42,11 @@ jobs:
           cp -n source-archives/nasm-2.16.03.tar.xz source-archives/freetype-2.13.3.tar.xz .deps/vlc/dl/ || true
           # ftp.gnu.org often times out from the runners: GNU's mirror network first. build-deps.sh
           # still checks each archive against vendor/vlc-ps5/sources.sha256.
+          # zlib.net sometimes answers with something else: zlib's GitHub release has the same tarball.
+          [ -f .deps/vlc/dl/zlib-1.3.1.tar.gz ] ||
+            curl -fsSL --retry 3 -o .deps/vlc/dl/zlib-1.3.1.tar.gz \
+              https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz ||
+            rm -f .deps/vlc/dl/zlib-1.3.1.tar.gz
           for f in gmp/gmp-6.3.0.tar.xz nettle/nettle-3.10.2.tar.gz libiconv/libiconv-1.18.tar.gz; do
             [ -f ".deps/vlc/dl/${f#*/}" ] ||
               curl -fsSL --retry 3 --connect-timeout 20 -o ".deps/vlc/dl/${f#*/}" "https://ftpmirror.gnu.org/gnu/$f" ||
