@@ -222,13 +222,9 @@ int start(audio_output_t* output, audio_sample_format_t* format) {
     if (!AOUT_FMT_LINEAR(format)) {
         if (codec == pt::Codec::unknown || format->i_rate != 48000 ||
             !var_InheritBool(output, "stremio-audio-passthrough")) return VLC_EGENERIC;
-        // DTS-HD (HRA, MA, DTS:X): VLC 3 says so only through the aout's "dtshd" variable
-        // (src/input/decoder.c), and its packetizer then hands over whole frames, core plus
-        // extension substreams. They go whole when the receiver lists DTS-HD, else the core.
-        if (codec == pt::Codec::dts && var_Type(output, "dtshd") && var_GetBool(output, "dtshd")) {
-            if (sink_supports(pt::Codec::dtshd)) codec = pt::Codec::dtshd;
-            else msg_Info(output, "PS5 HDMI: the receiver does not list DTS-HD; sending the DTS core");
-        }
+        // DTS-HD (HRA, MA, DTS:X) goes as its DTS core. The whole-frame DTS-HD route (Type IV on
+        // Ex mode 4, pt::Codec::dtshd) was shown as DTS-HD / DTS:X by a Samsung HW-Q990F but stayed
+        // silent from this app (2026-12-14), so it is not chosen; the packer and its tests stay.
         if (!sink_supports(codec)) {
             notify(state, false, "pcm_sink_unsupported");
             return VLC_EGENERIC;

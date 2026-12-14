@@ -221,8 +221,8 @@ void App::settings_refresh() {
     row(Reload, "reload", t("Aggiorna add-on e cataloghi", "Refresh add-ons and catalogs"), "");
     row(Exit, "exit", t("Esci da Stremio", "Exit Stremio"), "");
     row(AudioPassthrough, "audio_passthrough", "Audio passthrough",
-        t("Invia Dolby Digital, Dolby Digital Plus, DTS, DTS-HD (DTS:X compreso) e Dolby TrueHD (Atmos compreso) al ricevitore HDMI come bitstream originale. PCM se il ricevitore non elenca il formato. Si applica al prossimo video.",
-          "Send Dolby Digital, Dolby Digital Plus, DTS, DTS-HD (DTS:X included) and Dolby TrueHD (Atmos included) to the HDMI receiver as the original bitstream. PCM when the receiver does not list the format. Applies to the next video."));
+        t("Invia Dolby Digital, Dolby Digital Plus, DTS e Dolby TrueHD (Atmos compreso) al ricevitore HDMI come bitstream originale. PCM se il ricevitore non elenca il formato. Si applica al prossimo video.",
+          "Send Dolby Digital, Dolby Digital Plus, DTS and Dolby TrueHD (Atmos included) to the HDMI receiver as the original bitstream. PCM when the receiver does not list the format. Applies to the next video."));
     toggle(AudioPassthrough, settings_.audio_passthrough);
     row(DisplayRefresh, "display_refresh", t("Uscita 120 Hz", "120 Hz output"),
         t("Automatico abilita l'uscita ad alta frequenza quando supportata. Solo riproduzione ripristina la frequenza di sistema nei menu.",

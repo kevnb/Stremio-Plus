@@ -2,7 +2,7 @@
 
 ## Unreleased (kevnb) - 2026-12-14
 
-- Add DTS-HD passthrough (HRA, MA and DTS:X), as EVO Player does since [`42d510e`](https://github.com/sainsaji/EVO-PLAYER-PS5/commit/42d510ea165ac9f7d030375d090f1ce1fe92ff5d): whole frames (core plus extension substreams) as IEC 61937-9 Type IV bursts on the 192 kHz Ex port (mode 4), when the receiver lists DTS-HD; the DTS core otherwise. A frame too big for the burst (about 6.1 Mbit/s) and the next 60 s go as the core alone, as FFmpeg's spdif muxer does. Byte-identical to FFmpeg's `-f spdif -dtshd_rate 192000` on EVO's ten DTS-HD vectors (`tests/run_dtshd_tests.py`). Not yet tested on a console: high-bitrate 7.1 MA and DTS:X may fall back to the core at times, and a receiver may show plain "DTS-HD" rather than "Master Audio" or "DTS:X" on this carrier.
+- DTS-HD (HRA, MA, DTS:X) goes over HDMI as its DTS core, as before. A whole-frame DTS-HD route (IEC 61937-9 Type IV on Ex mode 4, as EVO Player sends it since [`42d510e`](https://github.com/sainsaji/EVO-PLAYER-PS5/commit/42d510ea165ac9f7d030375d090f1ce1fe92ff5d)) was tried: a Samsung HW-Q990F showed DTS-HD and DTS:X but played nothing from this app, so it is not used. Its packer stays, byte-identical to FFmpeg's `-f spdif -dtshd_rate 192000` on EVO's ten DTS-HD vectors (`tests/run_dtshd_tests.py`).
 
 ## 0.6.00 - 2026-11-03
 
