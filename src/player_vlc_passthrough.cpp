@@ -4,6 +4,8 @@
 // following the port modes and call order documented by sainsaji's
 // PS5-Audio-Passthrough-Research; a receiver showed "Dolby TrueHD 7.1" on
 // hardware with this route.
+// DTS-HD (HRA, MA, DTS:X) as whole Type IV frames on Ex mode 4 added 2026-12-14, as EVO
+// Player sends it since sainsaji/EVO-PLAYER-PS5 42d510e (PR #251); see player_iec61937.cpp.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #define MODULE_NAME stremiops5audio
 #define MODULE_STRING "stremiops5audio"
@@ -61,6 +63,7 @@ struct aout_sys_t {
     int first_native_error = 0;
     bool failed = false, muted = false, configured = false, submitted = false;
     bool shutdown_failed = false;
+    bool dtshd_core_logged = false; // the DTS-HD core-only fallback was logged for this stream
     float gain = 1.f;
     int64_t next_pts = VLC_TICK_INVALID;
     int64_t paused_at = VLC_TICK_INVALID;
@@ -93,13 +96,14 @@ const char* active_status(pt::Codec codec) {
         case pt::Codec::eac3: return "active_eac3";
         case pt::Codec::dts: return "active_dts_core";
         case pt::Codec::truehd: return "active_truehd";
+        case pt::Codec::dtshd: return "active_dtshd";
         default: return "pcm";
     }
 }
 bool sink_supports(pt::Codec codec) {
-    // CEA-861 short audio descriptor codes: AC-3 2, DTS 7, E-AC-3 10, MAT (TrueHD) 12.
+    // CEA-861 short audio descriptor codes: AC-3 2, DTS 7, E-AC-3 10, DTS-HD 11, MAT (TrueHD) 12.
     const int coding = codec == pt::Codec::ac3 ? 2 : codec == pt::Codec::eac3 ? 10 :
-        codec == pt::Codec::dts ? 7 : codec == pt::Codec::truehd ? 12 : 0;
+        codec == pt::Codec::dts ? 7 : codec == pt::Codec::dtshd ? 11 : codec == pt::Codec::truehd ? 12 : 0;
     if (!coding) return false;
     std::array<uint8_t, 0x180> information{};
     if (sceAudioOutSysGetHdmiMonitorInfo(1, information.data(), unsigned(information.size())) < 0) return false;
@@ -213,10 +217,17 @@ int start(audio_output_t* output, audio_sample_format_t* format) {
         notify(state, true, hdmi_owner->shutdown_failed ? "native_shutdown_failed" : "native_output_busy");
         return VLC_EGENERIC;
     }
-    const auto codec = codec_for(format->i_format);
+    auto codec = codec_for(format->i_format);
     if (!AOUT_FMT_LINEAR(format)) {
         if (codec == pt::Codec::unknown || format->i_rate != 48000 ||
             !var_InheritBool(output, "stremio-audio-passthrough")) return VLC_EGENERIC;
+        // DTS-HD (HRA, MA, DTS:X): VLC 3 says so only through the aout's "dtshd" variable
+        // (src/input/decoder.c), and its packetizer then hands over whole frames, core plus
+        // extension substreams. They go whole when the receiver lists DTS-HD, else the core.
+        if (codec == pt::Codec::dts && var_Type(output, "dtshd") && var_GetBool(output, "dtshd")) {
+            if (sink_supports(pt::Codec::dtshd)) codec = pt::Codec::dtshd;
+            else msg_Info(output, "PS5 HDMI: the receiver does not list DTS-HD; sending the DTS core");
+        }
         if (!sink_supports(codec)) {
             notify(state, false, "pcm_sink_unsupported");
             return VLC_EGENERIC;
@@ -288,7 +299,9 @@ bool output_bursts(audio_output_t* output, bool drain) {
     const char* error = nullptr;
     for (;;) {
         state.burst.clear();
-        const bool ready = state.packer.next_burst(state.pending, &cursor, &state.burst, &error, drain);
+        // A DTS-HD block is one whole frame (VLC's packetizer): it goes out at the block's end.
+        const bool ready = state.packer.next_burst(state.pending, &cursor, &state.burst, &error,
+                                                   drain || state.codec == pt::Codec::dtshd);
         const unsigned skipped = state.packer.take_startup_skipped_samples();
         if (skipped && state.next_pts > VLC_TICK_INVALID) {
             const int64_t ticks = int64_t(skipped) * CLOCK_FREQ + state.startup_pts_fraction;
@@ -324,6 +337,12 @@ bool output_bursts(audio_output_t* output, bool drain) {
         if (state.next_pts > VLC_TICK_INVALID)
             state.next_pts += int64_t(state.burst.size()) * CLOCK_FREQ /
                 (int64_t(state.carrier.frame_rate()) * state.carrier.frame_bytes);
+    }
+    if (state.codec == pt::Codec::dtshd && state.packer.dtshd_core_frames && !state.dtshd_core_logged) {
+        // FFmpeg's "DTS-HD bitrate too high, temporarily sending core only".
+        state.dtshd_core_logged = true;
+        msg_Warn(output, "PS5 HDMI: a DTS-HD frame is too big for the 192 kHz port; "
+                         "sending the DTS core alone for 60 s");
     }
     if (cursor) state.pending.erase(state.pending.begin(), state.pending.begin() + cursor);
     if (drain && !error && !state.stream.empty()) {

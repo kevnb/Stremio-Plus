@@ -27,6 +27,9 @@ jobs:
             libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev \
             libwebp-dev libfribidi-dev libegl-dev libgl-dev libgl1-mesa-dri ffmpeg
 
+      - name: DTS-HD passthrough framing against FFmpeg's spdif muxer (EVO Player's vectors)
+        run: python3 tests/run_dtshd_tests.py
+
       - name: Restore the built dependencies
         uses: actions/cache@v4
         with:

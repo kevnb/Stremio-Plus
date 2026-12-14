@@ -41,6 +41,9 @@ struct decoder_t {
 inline void decoder_QueueAudio(decoder_t*, block_t* b) { block_Release(b); }
 inline int decoder_UpdateAudioFormat(decoder_t*) { return 0; }
 template<class T> inline bool var_InheritBool(T*, const char*) { return true; }
+// The aout's "dtshd" variable (VLC 3's DTS-HD signal): absent in these tests.
+template<class T> inline int var_Type(T*, const char*) { return 0; }
+template<class T> inline bool var_GetBool(T*, const char*) { return false; }
 inline void* var_InheritAddress(vlc_object_t*, const char*) { return nullptr; }
 inline int64_t mdate() {
     return std::chrono::duration_cast<std::chrono::microseconds>(

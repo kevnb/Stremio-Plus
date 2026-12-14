@@ -41,6 +41,7 @@ enum class Codec : std::uint8_t
     dts,
     aac, // ADTS (MPEG-2/4 AAC with a header on every frame)
     truehd, // Dolby TrueHD access units, carried as MAT
+    dtshd,  // DTS-HD (HRA, MA, DTS:X): whole frames, core plus extension substreams, as Type IV
     unknown,
 };
 
@@ -63,6 +64,12 @@ struct Carrier
 };
 Carrier carrier_for(Codec codec);
 
+// DTS-HD as EVO Player sends it (sainsaji/EVO-PLAYER-PS5 42d510e, PR #251) and FFmpeg's spdif
+// muxer with dtshd_rate=192000 writes it: IEC 61937-9 Type IV bursts on the 192 kHz port.
+// The Type IV subtype for a core of `samples` at `sample_rate`, or -1 when that core has no
+// Type IV period on a 192 kHz port (a 44.1 kHz-family core: then it goes as DTS core).
+int dtshd_subtype(int sample_rate, int samples);
+
 // One frame found in a stream.
 struct Frame
 {
@@ -72,6 +79,7 @@ struct Frame
     int blocks = 0;         // E-AC-3: audio blocks (6 make one burst)
     bool dependent = false; // E-AC-3 dependent substream (7.1 extension)
     int bsmod = 0;          // AC-3 bitstream mode, goes into the burst header
+    int sample_rate = 0;    // DTS core: its sampling frequency
 };
 
 // Size and kind of the frame at `at`, or size 0 if there is no valid frame.
@@ -92,6 +100,8 @@ class Packer
         truehd_previous_size_ = 0; truehd_previous_time_ = 0;
         truehd_samples_ = 0;
         startup_bytes_ = startup_units_ = startup_skipped_samples_ = 0;
+        // A new stream or a seek ends a DTS-HD core-only stretch (mpv and EVO do the same).
+        dtshd_core_only_ = 0;
     }
     Codec codec() const { return codec_; }
     unsigned take_startup_skipped_samples() {
@@ -102,7 +112,8 @@ class Packer
 
     // Appends the next burst built from `data` starting at *cursor to `out`
     // and advances *cursor. Returns false at the end of data or on an incomplete/
-    // uncarriable frame (then *error says why if fatal).
+    // uncarriable frame (then *error says why if fatal). DTS-HD: `flush` also means
+    // "`data` ends with a whole frame" (VLC's packetizer hands over one frame per block).
     bool next_burst(Span<std::uint8_t> data, std::size_t *cursor,
                     std::vector<std::uint8_t> *out, const char **error,
                     bool flush = false);
@@ -111,6 +122,13 @@ class Packer
     Codec codec_;
     bool next_truehd(Span<std::uint8_t> data, std::size_t* cursor,
                      std::vector<std::uint8_t>* out, const char** error, bool flush);
+    bool next_dtshd(Span<std::uint8_t> data, std::size_t* cursor,
+                    std::vector<std::uint8_t>* out, const char** error, bool flush);
+    long dtshd_core_only_ = 0; // DTS-HD frames still to send as core only, after one too big
+  public:
+    // DTS-HD frames sent as core only since the stream (or a seek) began: for the log.
+    unsigned long dtshd_core_frames = 0;
+  private:
     std::vector<std::uint8_t> mat_;
     std::size_t mat_filled_ = 0;
     bool mat_has_audio_ = false;
